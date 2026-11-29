@@ -9,9 +9,14 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
+// Méthode privée d'UITouch (même technique que les outils de tests tactiles)
+@interface UITouch (TouchModPrivate)
+- (void)setPhase:(UITouchPhase)phase;
+@end
+
 // ---- Réglages ----
 static const CGFloat        kSwipeThreshold = 40.0;   // distance (pt) avant un nouveau swipe
-static const NSTimeInterval kRebeginDelay   = 0.025;  // pause entre fin et début de touche
+static const NSTimeInterval kRebeginDelay   = 0.02;   // pause entre fin et début de touche
 static const NSTimeInterval kCooldown       = 0.04;   // anti-double déclenchement
 static const BOOL           kShowDots       = YES;    // YES = point sous chaque doigt
 static const BOOL           kDebug          = YES;    // YES = petit texte de diagnostic en bas à gauche
@@ -65,13 +70,17 @@ static void drawDot(UITouch *t, UIWindow *w) {
 }
 
 // Relance le « toucher » : fin immédiate puis début au même endroit.
+// On force aussi la phase de l'UITouch, car Unity lit touch.phase.
 static void rebegin(UITouch *t, UIView *v, UIEvent *event) {
     NSSet *set = [NSSet setWithObject:t];
+    [t setPhase:UITouchPhaseEnded];
     [v touchesEnded:set withEvent:event];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kRebeginDelay * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) return; // doigt levé entre-temps
+        if (![gAnchor objectForKey:t]) return;   // doigt réellement levé entre-temps
+        [t setPhase:UITouchPhaseBegan];
         [v touchesBegan:set withEvent:event];
+        [t setPhase:UITouchPhaseMoved];
     });
 }
 
