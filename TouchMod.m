@@ -13,7 +13,8 @@
 static const CGFloat        kSwipeThreshold = 40.0;   // distance (pt) avant un nouveau swipe
 static const NSTimeInterval kRebeginDelay   = 0.025;  // pause entre fin et début de touche
 static const NSTimeInterval kCooldown       = 0.04;   // anti-double déclenchement
-static const BOOL           kShowDots       = NO;     // YES = point sous chaque doigt
+static const BOOL           kShowDots       = YES;    // YES = point sous chaque doigt
+static const BOOL           kDebug          = YES;    // YES = petit texte de diagnostic en bas à gauche
 
 static void (*orig_sendEvent)(UIWindow *, SEL, UIEvent *);
 static NSMapTable<UITouch *, NSValue *> *gAnchor;     // point d'ancrage par doigt
@@ -21,8 +22,29 @@ static NSMapTable<UITouch *, UIView *>  *gDots;
 static NSTimeInterval gLastTrigger = 0;
 
 static BOOL isGameView(UIView *v) {
-    // Vue Unity (UnityView, UnityView3D...). Les menus UIKit ne sont pas touchés.
-    return v && [NSStringFromClass([v class]) hasPrefix:@"Unity"];
+    // Tout sauf les contrôles / listes UIKit (boutons, scroll...). Le jeu Unity est le reste.
+    if (!v) return NO;
+    for (UIView *x = v; x; x = x.superview)
+        if ([x isKindOfClass:[UIControl class]] || [x isKindOfClass:[UIScrollView class]]) return NO;
+    return YES;
+}
+
+static UILabel *gHUD;
+static NSUInteger gCount = 0;
+static void hud(UIWindow *w, NSString *cls) {
+    if (!kDebug) return;
+    if (!gHUD) {
+        gHUD = [[UILabel alloc] init];
+        gHUD.numberOfLines = 2;
+        gHUD.font = [UIFont boldSystemFontOfSize:12];
+        gHUD.textColor = UIColor.greenColor;
+        gHUD.backgroundColor = [UIColor colorWithWhite:0 alpha:0.6];
+        gHUD.userInteractionEnabled = NO;
+    }
+    if (gHUD.superview != w) [w addSubview:gHUD];
+    gHUD.frame = CGRectMake(8, w.bounds.size.height - w.safeAreaInsets.bottom - 48, 300, 40);
+    gHUD.text = [NSString stringWithFormat:@"TouchMod debug\nvue: %@ | relances: %lu", cls, (unsigned long)gCount];
+    [w bringSubviewToFront:gHUD];
 }
 
 static void drawDot(UITouch *t, UIWindow *w) {
@@ -58,6 +80,7 @@ static void processTouches(UIWindow *w, UIEvent *event) {
         if (kShowDots) drawDot(t, w);
 
         UIView *v = t.view;
+        hud(w, v ? NSStringFromClass([v class]) : @"nil");
         if (!isGameView(v)) continue;
         CGPoint p = [t locationInView:nil];
 
@@ -73,6 +96,7 @@ static void processTouches(UIWindow *w, UIEvent *event) {
                 NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
                 if (MAX(fabs(dx), fabs(dy)) >= kSwipeThreshold && now - gLastTrigger > kCooldown) {
                     gLastTrigger = now;
+                    gCount++;
                     [gAnchor setObject:[NSValue valueWithCGPoint:p] forKey:t];
                     rebegin(t, v, event);
                 }
