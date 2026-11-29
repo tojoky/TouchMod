@@ -1,39 +1,40 @@
 // TouchMod.m — dylib injectable (iOS, arm64)
-// Toujours actif dès le lancement de l'app, sans menu ni réglage.
-// - Hook de UIWindow -sendEvent: (toutes les fenêtres, y compris Unity)
-// - Un point suit chaque doigt
-// - Bannière « TouchMod actif » 3 s au lancement pour confirmer l'injection
+// But : swipes continus SANS retirer le doigt.
+// Dès que le doigt a parcouru kSwipeThreshold points depuis son point d'ancrage,
+// le mod simule « fin de touche » puis « début de touche » sur la vue du jeu
+// (Unity), ce qui remet le détecteur de swipe du jeu à zéro. On peut donc
+// enchaîner gauche / droite / haut / bas en gardant le doigt posé.
+// Toujours actif dès le lancement. Bannière « TouchMod actif » 3 s au démarrage.
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-static const CGFloat kDotSize  = 44.0;
-static const CGFloat kDotAlpha = 0.45;
+// ---- Réglages ----
+static const CGFloat        kSwipeThreshold = 40.0;   // distance (pt) avant un nouveau swipe
+static const NSTimeInterval kRebeginDelay   = 0.025;  // pause entre fin et début de touche
+static const NSTimeInterval kCooldown       = 0.04;   // anti-double déclenchement
+static const BOOL           kShowDots       = NO;     // YES = point sous chaque doigt
 
 static void (*orig_sendEvent)(UIWindow *, SEL, UIEvent *);
-static NSMapTable<UITouch *, UIView *> *gDots;
+static NSMapTable<UITouch *, NSValue *> *gAnchor;     // point d'ancrage par doigt
+static NSMapTable<UITouch *, UIView *>  *gDots;
+static NSTimeInterval gLastTrigger = 0;
 
-// ---- Point d'accroche : ajoute ici ton « touch mod » ----
-static void TouchModHandle(UITouch *t, UIWindow *w) {
-    CGPoint p = [t locationInView:w];
-    (void)p;
-    // Exemple : if (t.phase == UITouchPhaseBegan) { ... }
+static BOOL isGameView(UIView *v) {
+    // Vue Unity (UnityView, UnityView3D...). Les menus UIKit ne sont pas touchés.
+    return v && [NSStringFromClass([v class]) hasPrefix:@"Unity"];
 }
 
-static void updateDot(UITouch *t, UIWindow *w) {
+static void drawDot(UITouch *t, UIWindow *w) {
     UIView *dot = [gDots objectForKey:t];
     if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
-        [dot removeFromSuperview];
-        [gDots removeObjectForKey:t];
-        return;
+        [dot removeFromSuperview]; [gDots removeObjectForKey:t]; return;
     }
     if (!dot) {
-        dot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kDotSize, kDotSize)];
+        dot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 44, 44)];
         dot.userInteractionEnabled = NO;
-        dot.backgroundColor = [UIColor colorWithWhite:1 alpha:kDotAlpha];
-        dot.layer.cornerRadius = kDotSize / 2;
-        dot.layer.borderWidth = 2;
-        dot.layer.borderColor = [UIColor colorWithWhite:0 alpha:0.5].CGColor;
+        dot.backgroundColor = [UIColor colorWithWhite:1 alpha:0.45];
+        dot.layer.cornerRadius = 22;
         [gDots setObject:dot forKey:t];
         [w addSubview:dot];
     }
@@ -41,14 +42,54 @@ static void updateDot(UITouch *t, UIWindow *w) {
     [w bringSubviewToFront:dot];
 }
 
-static void new_sendEvent(UIWindow *self, SEL _cmd, UIEvent *event) {
-    if (event.type == UIEventTypeTouches) {
-        for (UITouch *t in event.allTouches) {
-            TouchModHandle(t, self);
-            updateDot(t, self);
+// Relance le « toucher » : fin immédiate puis début au même endroit.
+static void rebegin(UITouch *t, UIView *v, UIEvent *event) {
+    NSSet *set = [NSSet setWithObject:t];
+    [v touchesEnded:set withEvent:event];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kRebeginDelay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) return; // doigt levé entre-temps
+        [v touchesBegan:set withEvent:event];
+    });
+}
+
+static void processTouches(UIWindow *w, UIEvent *event) {
+    for (UITouch *t in event.allTouches) {
+        if (kShowDots) drawDot(t, w);
+
+        UIView *v = t.view;
+        if (!isGameView(v)) continue;
+        CGPoint p = [t locationInView:nil];
+
+        switch (t.phase) {
+            case UITouchPhaseBegan:
+                [gAnchor setObject:[NSValue valueWithCGPoint:p] forKey:t];
+                break;
+            case UITouchPhaseMoved: {
+                NSValue *a = [gAnchor objectForKey:t];
+                if (!a) { [gAnchor setObject:[NSValue valueWithCGPoint:p] forKey:t]; break; }
+                CGPoint s = a.CGPointValue;
+                CGFloat dx = p.x - s.x, dy = p.y - s.y;
+                NSTimeInterval now = CACurrentMediaTime();
+                if (MAX(fabs(dx), fabs(dy)) >= kSwipeThreshold && now - gLastTrigger > kCooldown) {
+                    gLastTrigger = now;
+                    [gAnchor setObject:[NSValue valueWithCGPoint:p] forKey:t];
+                    rebegin(t, v, event);
+                }
+                break;
+            }
+            case UITouchPhaseEnded:
+            case UITouchPhaseCancelled:
+                [gAnchor removeObjectForKey:t];
+                break;
+            default: break;
         }
     }
-    orig_sendEvent(self, _cmd, event);
+}
+
+static void new_sendEvent(UIWindow *self, SEL _cmd, UIEvent *event) {
+    orig_sendEvent(self, _cmd, event);          // le jeu traite d'abord le mouvement
+    if (event.type == UIEventTypeTouches) processTouches(self, event);
 }
 
 static UIWindow *findKeyWindow(void) {
@@ -82,7 +123,8 @@ static void showBanner(void) {
 
 __attribute__((constructor))
 static void TouchModInit(void) {
-    gDots = [NSMapTable weakToStrongObjectsMapTable];
+    gAnchor = [NSMapTable weakToStrongObjectsMapTable];
+    gDots   = [NSMapTable weakToStrongObjectsMapTable];
     Method m = class_getInstanceMethod([UIWindow class], @selector(sendEvent:));
     orig_sendEvent = (void *)method_getImplementation(m);
     method_setImplementation(m, (IMP)new_sendEvent);
@@ -97,5 +139,5 @@ static void TouchModInit(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ showBanner(); });
     }];
-    NSLog(@"[TouchMod] chargé et actif");
+    NSLog(@"[TouchMod] chargé et actif (swipes continus)");
 }
