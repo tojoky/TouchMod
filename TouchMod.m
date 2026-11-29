@@ -70,7 +70,7 @@ static void processTouches(UIWindow *w, UIEvent *event) {
                 if (!a) { [gAnchor setObject:[NSValue valueWithCGPoint:p] forKey:t]; break; }
                 CGPoint s = a.CGPointValue;
                 CGFloat dx = p.x - s.x, dy = p.y - s.y;
-                NSTimeInterval now = CACurrentMediaTime();
+                NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
                 if (MAX(fabs(dx), fabs(dy)) >= kSwipeThreshold && now - gLastTrigger > kCooldown) {
                     gLastTrigger = now;
                     [gAnchor setObject:[NSValue valueWithCGPoint:p] forKey:t];
