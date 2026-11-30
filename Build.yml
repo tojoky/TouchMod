@@ -1,0 +1,14 @@
+name: Build TouchMod
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile dylib
+        run: |
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=10.0 -O2 -dynamiclib \
+            -install_name @executable_path/Frameworks/TouchMod.dylib -o TouchMod.dylib TouchMod.c
+          codesign -f -s - TouchMod.dylib
+      - uses: actions/upload-artifact@v4
+        with: { name: TouchMod, path: TouchMod.dylib }
